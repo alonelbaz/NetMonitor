@@ -1,0 +1,234 @@
+import os
+import sqlite3
+
+from authlib.integrations.flask_client import OAuth
+from flask import Flask, g, jsonify, redirect, request, send_from_directory, session, url_for
+from werkzeug.security import check_password_hash, generate_password_hash
+
+import oauth_config
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WEBSITE_DIR = os.path.normpath(os.path.join(BASE_DIR, ".."))
+PROJECT_ROOT = os.path.normpath(os.path.join(WEBSITE_DIR, ".."))
+CLIENT_DIR = os.path.join(WEBSITE_DIR, "pages")
+DB_PATH = os.path.join(PROJECT_ROOT, "database", "netmonitor.db")
+
+app = Flask(__name__)
+app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-change-me")
+
+oauth = OAuth(app)
+
+oauth.register(
+    name="google",
+    client_id=oauth_config.GOOGLE_CLIENT_ID,
+    client_secret=oauth_config.GOOGLE_CLIENT_SECRET,
+    server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+    client_kwargs={"scope": "openid email profile"},
+)
+
+oauth.register(
+    name="github",
+    client_id=oauth_config.GITHUB_CLIENT_ID,
+    client_secret=oauth_config.GITHUB_CLIENT_SECRET,
+    access_token_url="https://github.com/login/oauth/access_token",
+    authorize_url="https://github.com/login/oauth/authorize",
+    api_base_url="https://api.github.com/",
+    client_kwargs={"scope": "user:email"},
+)
+
+
+def get_db():
+    if "db" not in g:
+        g.db = sqlite3.connect(DB_PATH)
+        g.db.row_factory = sqlite3.Row
+    return g.db
+
+
+@app.teardown_appcontext
+def close_db(exception=None):
+    db = g.pop("db", None)
+    if db is not None:
+        db.close()
+
+
+def seed_demo_admin():
+    db = sqlite3.connect(DB_PATH)
+    existing = db.execute(
+        "SELECT id FROM users WHERE email = ?", ("admin@netmonitor.local",)
+    ).fetchone()
+    if not existing:
+        db.execute(
+            "INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)",
+            (
+                "Demo Admin",
+                "admin@netmonitor.local",
+                generate_password_hash("MonitorSecure2025!"),
+                "admin",
+            ),
+        )
+        db.commit()
+    db.close()
+
+
+seed_demo_admin()
+
+
+# ---------- Pages ----------
+
+@app.route("/")
+def login_page():
+    return send_from_directory(CLIENT_DIR, "log in.html")
+
+
+@app.route("/signup")
+def signup_page():
+    return send_from_directory(CLIENT_DIR, "sign up.html")
+
+
+@app.route("/dashboard")
+def dashboard_page():
+    return send_from_directory(CLIENT_DIR, "dashboard.html")
+
+
+# ---------- OAuth (Google / GitHub) ----------
+
+def find_or_create_oauth_user(email, full_name, provider):
+    db = get_db()
+    user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+    if user:
+        return dict(user)
+
+    cur = db.execute(
+        "INSERT INTO users (full_name, email, password_hash, role, oauth_provider) VALUES (?, ?, ?, ?, ?)",
+        (full_name, email, None, "viewer", provider),
+    )
+    db.commit()
+    new_user = db.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return dict(new_user)
+
+
+@app.route("/auth/google")
+def auth_google():
+    if not oauth_config.GOOGLE_CLIENT_ID:
+        return jsonify(error="Google sign-in is not configured yet (oauth_config.py)"), 503
+    redirect_uri = url_for("auth_google_callback", _external=True)
+    return oauth.google.authorize_redirect(redirect_uri)
+
+
+@app.route("/auth/google/callback")
+def auth_google_callback():
+    token = oauth.google.authorize_access_token()
+    userinfo = token.get("userinfo") or {}
+    email = (userinfo.get("email") or "").strip().lower()
+    full_name = userinfo.get("name") or email
+    if not email:
+        return jsonify(error="Google did not return an email address"), 400
+
+    user = find_or_create_oauth_user(email, full_name, "google")
+    session["user_id"] = user["id"]
+    return redirect("/dashboard")
+
+
+@app.route("/auth/github")
+def auth_github():
+    if not oauth_config.GITHUB_CLIENT_ID:
+        return jsonify(error="GitHub sign-in is not configured yet (oauth_config.py)"), 503
+    redirect_uri = url_for("auth_github_callback", _external=True)
+    return oauth.github.authorize_redirect(redirect_uri)
+
+
+@app.route("/auth/github/callback")
+def auth_github_callback():
+    token = oauth.github.authorize_access_token()
+    profile = oauth.github.get("user", token=token).json()
+
+    email = profile.get("email")
+    if not email:
+        emails = oauth.github.get("user/emails", token=token).json()
+        primary = next((e["email"] for e in emails if e.get("primary")), None)
+        email = primary or (emails[0]["email"] if emails else None)
+
+    if not email:
+        return jsonify(error="GitHub account has no accessible email address"), 400
+
+    email = email.strip().lower()
+    full_name = profile.get("name") or profile.get("login") or email
+    user = find_or_create_oauth_user(email, full_name, "github")
+    session["user_id"] = user["id"]
+    return redirect("/dashboard")
+
+
+# ---------- API ----------
+
+@app.route("/api/signup", methods=["POST"])
+def api_signup():
+    data = request.get_json(silent=True) or {}
+    full_name = (data.get("fullname") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    role = "admin" if data.get("role") == "admin" else "viewer"
+
+    if not full_name or not email or not password:
+        return jsonify(error="נא למלא את כל השדות"), 400
+    if len(password) < 6:
+        return jsonify(error="הסיסמה חייבת להכיל לפחות 6 תווים"), 400
+
+    db = get_db()
+    if db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone():
+        return jsonify(error="כתובת האימייל כבר רשומה במערכת"), 409
+
+    cur = db.execute(
+        "INSERT INTO users (full_name, email, password_hash, role) VALUES (?, ?, ?, ?)",
+        (full_name, email, generate_password_hash(password), role),
+    )
+    db.commit()
+
+    session["user_id"] = cur.lastrowid
+    user = db.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+    user_dict = dict(user)
+    user_dict.pop("password_hash", None)
+    return jsonify(message="נרשמת בהצלחה", user=user_dict), 201
+
+
+@app.route("/api/login", methods=["POST"])
+def api_login():
+    data = request.get_json(silent=True) or {}
+    identifier = (data.get("username") or "").strip().lower()
+    password = data.get("password") or ""
+
+    db = get_db()
+    user = db.execute("SELECT * FROM users WHERE email = ?", (identifier,)).fetchone()
+    if not user or not user["password_hash"] or not check_password_hash(user["password_hash"], password):
+        return jsonify(error="שם משתמש או סיסמה שגויים"), 401
+
+    session["user_id"] = user["id"]
+    user_dict = dict(user)
+    user_dict.pop("password_hash", None)
+    return jsonify(message="התחברת בהצלחה", user=user_dict)
+
+
+@app.route("/api/logout", methods=["POST"])
+def api_logout():
+    session.pop("user_id", None)
+    return jsonify(message="התנתקת בהצלחה")
+
+
+@app.route("/api/me")
+def api_me():
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify(error="לא מחובר"), 401
+
+    db = get_db()
+    user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not user:
+        session.pop("user_id", None)
+        return jsonify(error="לא מחובר"), 401
+
+    user_dict = dict(user)
+    user_dict.pop("password_hash", None)
+    return jsonify(user=user_dict)
+
+
+if __name__ == "__main__":
+    app.run(debug=True, port=5000)

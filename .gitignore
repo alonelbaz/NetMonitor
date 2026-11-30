@@ -1,0 +1,12 @@
+# Secrets - never commit real credentials
+website/server/oauth_config.py
+
+# Local database (may contain real user data)
+database/netmonitor.db
+
+# Python
+__pycache__/
+*.pyc
+
+# OS / editor
+.vscode/
