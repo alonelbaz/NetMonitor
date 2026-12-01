@@ -1,4 +1,6 @@
 import os
+import re
+import socket
 import sqlite3
 
 from authlib.integrations.flask_client import OAuth
@@ -6,6 +8,12 @@ from flask import Flask, g, jsonify, redirect, request, send_from_directory, ses
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import oauth_config
+
+try:
+    from scapy.all import ARP, Ether, srp
+    SCAPY_AVAILABLE = True
+except Exception:
+    SCAPY_AVAILABLE = False
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBSITE_DIR = os.path.normpath(os.path.join(BASE_DIR, ".."))
@@ -70,7 +78,26 @@ def seed_demo_admin():
     db.close()
 
 
+def ensure_manual_devices_table():
+    db = sqlite3.connect(DB_PATH)
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS manual_devices (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            name        TEXT NOT NULL,
+            ip_address  TEXT NOT NULL,
+            mac_address TEXT,
+            added_by    INTEGER REFERENCES users(id),
+            created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+
 seed_demo_admin()
+ensure_manual_devices_table()
 
 
 # ---------- Pages ----------
@@ -156,6 +183,98 @@ def auth_github_callback():
     user = find_or_create_oauth_user(email, full_name, "github")
     session["user_id"] = user["id"]
     return redirect("/dashboard")
+
+
+# ---------- Network scan (real ARP scan of the local subnet) ----------
+
+def get_local_subnet():
+    try:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        probe.connect(("8.8.8.8", 80))
+        local_ip = probe.getsockname()[0]
+        probe.close()
+    except OSError:
+        local_ip = "127.0.0.1"
+    octets = local_ip.split(".")
+    subnet = f"{'.'.join(octets[:3])}.0/24"
+    return subnet, local_ip
+
+
+def scan_lan(subnet):
+    if not SCAPY_AVAILABLE:
+        return None, "חבילת scapy אינה מותקנת על השרת"
+    try:
+        arp_request = ARP(pdst=subnet)
+        broadcast = Ether(dst="ff:ff:ff:ff:ff:ff")
+        answered, _ = srp(broadcast / arp_request, timeout=2, verbose=False)
+        devices = [{"ip": received.psrc, "mac": received.hwsrc} for _, received in answered]
+        devices.sort(key=lambda d: tuple(int(p) for p in d["ip"].split(".")))
+        return devices, None
+    except Exception as exc:
+        return None, f"הסריקה נכשלה (נדרשות הרשאות מנהל ו-Npcap בוינדוס): {exc}"
+
+
+@app.route("/api/scan", methods=["POST"])
+def api_scan():
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    subnet, local_ip = get_local_subnet()
+    devices, scan_error = scan_lan(subnet)
+    if scan_error:
+        return jsonify(ok=False, error=scan_error, subnet=subnet), 503
+
+    return jsonify(ok=True, subnet=subnet, local_ip=local_ip, count=len(devices), devices=devices)
+
+
+# ---------- Manually added devices ----------
+
+IP_PATTERN = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
+MAC_PATTERN = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+def is_valid_ip(ip):
+    if not IP_PATTERN.match(ip):
+        return False
+    return all(0 <= int(part) <= 255 for part in ip.split("."))
+
+
+@app.route("/api/devices", methods=["GET"])
+def api_list_devices():
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    db = get_db()
+    rows = db.execute(
+        "SELECT id, name, ip_address AS ip, mac_address AS mac FROM manual_devices ORDER BY created_at"
+    ).fetchall()
+    return jsonify(devices=[dict(r) for r in rows])
+
+
+@app.route("/api/devices", methods=["POST"])
+def api_add_device():
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    ip = (data.get("ip") or "").strip()
+    mac = (data.get("mac") or "").strip().upper()
+
+    if not name:
+        return jsonify(error="נא להזין שם למכשיר"), 400
+    if not is_valid_ip(ip):
+        return jsonify(error="כתובת IP לא תקינה"), 400
+    if mac and not MAC_PATTERN.match(mac):
+        return jsonify(error="כתובת MAC לא תקינה (פורמט: 00:1A:2B:3C:4D:5E)"), 400
+
+    db = get_db()
+    cur = db.execute(
+        "INSERT INTO manual_devices (name, ip_address, mac_address, added_by) VALUES (?, ?, ?, ?)",
+        (name, ip, mac or None, session["user_id"]),
+    )
+    db.commit()
+    return jsonify(id=cur.lastrowid, name=name, ip=ip, mac=mac or None), 201
 
 
 # ---------- API ----------

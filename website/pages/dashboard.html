@@ -123,6 +123,34 @@ tailwind.config = {
 <body class="bg-surface font-body-md text-on-surface antialiased selection:bg-primary-container selection:text-white relative min-h-screen">
 <!-- Global Toast Notification Container -->
 <div class="fixed bottom-6 left-6 z-50 flex flex-col gap-2 pointer-events-none" id="toast-container"></div>
+<!-- Add Device Manually Modal -->
+<div class="hidden fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4" id="add-device-modal">
+<div class="bg-surface-container-lowest rounded-xl shadow-xl border border-surface-container-high/80 w-full max-w-sm p-5">
+<div class="flex items-center justify-between mb-4">
+<h3 class="font-headline-sm text-base font-bold text-on-surface">הוספת מכשיר ידנית</h3>
+<button class="text-outline hover:text-on-surface cursor-pointer" onclick="closeAddDeviceModal()"><span class="material-symbols-outlined text-[20px]">close</span></button>
+</div>
+<div class="flex flex-col gap-3">
+<div>
+<label class="block text-xs font-semibold text-on-surface-variant mb-1">שם המכשיר</label>
+<input class="w-full px-3 py-2 bg-surface-container-low rounded-lg text-sm text-on-surface border border-transparent focus:border-primary-container focus:outline-none" id="add-device-name" placeholder="לדוגמה: מדפסת משרד" type="text"/>
+</div>
+<div>
+<label class="block text-xs font-semibold text-on-surface-variant mb-1">כתובת IP *</label>
+<input class="w-full px-3 py-2 bg-surface-container-low rounded-lg text-sm text-on-surface font-mono border border-transparent focus:border-primary-container focus:outline-none" id="add-device-ip" placeholder="192.168.1.50" type="text"/>
+</div>
+<div>
+<label class="block text-xs font-semibold text-on-surface-variant mb-1">כתובת MAC (לא חובה)</label>
+<input class="w-full px-3 py-2 bg-surface-container-low rounded-lg text-sm text-on-surface font-mono border border-transparent focus:border-primary-container focus:outline-none" id="add-device-mac" placeholder="00:1A:2B:3C:4D:5E" type="text"/>
+</div>
+<p class="text-[11px] text-error hidden" id="add-device-error"></p>
+</div>
+<div class="flex items-center justify-end gap-2 mt-5">
+<button class="px-4 py-2 rounded-xl text-sm font-medium text-on-surface-variant hover:bg-surface-container-low transition-all cursor-pointer" onclick="closeAddDeviceModal()">ביטול</button>
+<button class="px-4 py-2 rounded-xl text-sm font-semibold bg-primary-container hover:bg-primary text-white transition-all cursor-pointer" id="add-device-submit" onclick="submitAddDevice()">הוסף מכשיר</button>
+</div>
+</div>
+</div>
 <!-- Top Minimal Navbar -->
 <header class="fixed top-0 left-0 right-0 z-40 h-16 bg-surface-container-lowest/90 backdrop-blur-md border-b border-surface-container-high/60 transition-colors">
 <div class="w-full h-16 px-gutter flex items-center justify-between gap-space-md">
@@ -227,6 +255,16 @@ tailwind.config = {
             סקירת רשת מקומית (LAN) בזמן אמת, זיהוי חומרה אוטומטי ובדיקת זמני תגובה.
           </p>
 </div>
+<!-- Top Priority Card: Quick Network Scan, standing on its own above everything else -->
+<div class="flex items-center justify-between gap-4 bg-surface-container-lowest rounded-xl border-2 border-primary-container/30 shadow-xs p-5 mb-4">
+<div class="flex items-center gap-3.5">
+<div class="w-11 h-11 rounded-xl bg-primary-container/10 flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[22px] transition-transform duration-500" id="scan-icon">sync</span></div>
+<span class="text-[15px] font-semibold text-on-surface" id="scan-text">סריקת רשת מהירה (ARP Scan)</span>
+</div>
+<button class="flex items-center gap-2 bg-primary-container hover:bg-primary text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer" id="btn-arp-scan" onclick="triggerArpScan()">
+<span>הפעל סריקה</span>
+</button>
+</div>
 <!-- Unified Overview Stat List: one row under another, no dead space -->
 <div class="flex flex-col divide-y divide-surface-container-high/60 bg-surface-container-lowest rounded-xl border border-surface-container-high/60 shadow-xs overflow-hidden">
 <!-- Row: Active Segment -->
@@ -244,16 +282,6 @@ tailwind.config = {
 <span class="text-[15px] font-semibold text-on-surface">סריקה אחרונה</span>
 </div>
 <span class="text-lg text-on-surface font-semibold" id="last-scan-time">טרם בוצעה סריקה</span>
-</div>
-<!-- Row: ARP Scan Action -->
-<div class="flex items-center justify-between px-5 py-4">
-<div class="flex items-center gap-3.5">
-<div class="w-11 h-11 rounded-xl bg-surface-container-low flex items-center justify-center text-outline"><span class="material-symbols-outlined text-[22px] transition-transform duration-500" id="scan-icon">sync</span></div>
-<span class="text-[15px] font-semibold text-on-surface" id="scan-text">סריקת רשת מהירה (ARP Scan)</span>
-</div>
-<button class="flex items-center gap-2 bg-primary-container hover:bg-primary text-white text-sm font-semibold px-5 py-2.5 rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer" id="btn-arp-scan" onclick="triggerArpScan()">
-<span>הפעל סריקה</span>
-</button>
 </div>
 <!-- Row: Devices -->
 <div class="flex items-center justify-between px-5 py-4">
@@ -311,7 +339,7 @@ tailwind.config = {
 </div>
 </div>
 <!-- VIEW 2: DEVICES ON NETWORK -->
-<div class="view-panel hidden flex flex-col bg-surface-container-lowest rounded-xl p-5 border border-surface-container-high/60 shadow-xs" id="view-devices"><div class="flex items-center justify-between pb-3.5 mb-2 border-b border-surface-container-low"><div class="flex items-center gap-2.5"><div class="w-8 h-8 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[18px]">router</span></div><div><h2 class="font-headline-sm text-base text-on-surface font-bold">מכשירים פעילים ברשת המקומית</h2><p class="text-xs text-on-surface-variant">טבלת כתובות ARP שהתגלו בזמן אמת</p></div></div><span class="text-xs font-semibold text-outline bg-surface-container-low px-2.5 py-1 rounded-full" id="device-count-badge">0 מכשירים מזוהים</span></div><div class="py-8 px-4 flex flex-col items-center text-center" id="empty-state-container"><div class="relative mb-4"><div class="w-16 h-16 rounded-2xl bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[36px]">hub</span></div><span class="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center text-[12px] font-bold shadow-sm">+</span></div><h3 class="font-headline-sm text-lg font-bold text-on-surface mb-1.5">אין עדיין מכשירים מחוברים לרשת</h3><p class="text-body-sm text-[13px] text-on-surface-variant max-w-md leading-relaxed mb-6">כדי להתחיל לפקח, חבר את הסוכן המקומי (Agent) או בצע סריקת רשת ראשונה (ARP Scan) לגילוי התקנים בסאבנט הנוכחי.</p><div class="flex flex-wrap items-center justify-center gap-3 mb-8"><button class="flex items-center gap-2 bg-primary-container hover:bg-primary text-white text-[13px] font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer" onclick="triggerArpScan()"><span class="material-symbols-outlined text-[18px]">radar</span><span>סרוק רשת לגילוי מכשירים (Start First ARP Scan)</span></button><button class="flex items-center gap-2 bg-surface-container-low hover:bg-surface-container-high text-on-surface text-[13px] font-medium px-4 py-2.5 rounded-xl transition-all border border-surface-container-high cursor-pointer" onclick="showToast('הורדת קובץ התקנה עבור סוכן פיקוח מקומי (Agent v4.2)', 'download')"><span class="material-symbols-outlined text-[18px] text-primary">add_circle</span><span>הוסף מכשיר ידנית / הורד סוכן פיקוח</span></button></div><div class="w-full max-w-2xl bg-surface-container-low/60 rounded-xl p-4 border border-surface-container-high/60 text-right"><div class="flex items-center gap-2 mb-3 text-xs font-bold text-on-surface"><span class="material-symbols-outlined text-[16px] text-primary">alt_route</span><span>שלבי הגדרה מהירים לתחילת עבודה:</span></div><div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-on-surface-variant"><div class="flex items-start gap-2 p-2.5 bg-surface-container-lowest rounded-lg border border-surface-container-high/50"><span class="w-5 h-5 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-[11px] shrink-0">1</span><span>ודא חיבור לאותו מתג או סאבנט (192.168.1.0/24)</span></div><div class="flex items-start gap-2 p-2.5 bg-surface-container-lowest rounded-lg border border-surface-container-high/50"><span class="w-5 h-5 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-[11px] shrink-0">2</span><span>הפעל סריקת ARP ראשונה או התקן את סוכן הניטור</span></div><div class="flex items-start gap-2 p-2.5 bg-surface-container-lowest rounded-lg border border-surface-container-high/50"><span class="w-5 h-5 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-[11px] shrink-0">3</span><span>צפה בטלמטריה, זמני תגובה וקצבי תעבורה בזמן אמת</span></div></div></div></div><div class="hidden w-full overflow-x-auto mt-2" id="devices-table-wrap"><table class="w-full text-right" dir="rtl"><thead><tr class="text-outline text-[11px] font-semibold uppercase tracking-wider border-b border-surface-container-low"><th class="py-2.5 px-3">שם מכשיר / סוג</th><th class="py-2.5 px-3">כתובת IP</th><th class="py-2.5 px-3">כתובת פיזית (MAC)</th><th class="py-2.5 px-3">זמן תגובה</th><th class="py-2.5 px-3">סטטוס</th><th class="py-2.5 px-3 text-left">פעולה</th></tr></thead><tbody class="text-[13px] divide-y divide-surface-container-low/70" id="device-table-body"><tr class="device-row hover:bg-surface-container-low/40 transition-colors"><td class="py-3 px-3"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[16px]">router</span></div><div class="flex flex-col"><span class="font-semibold text-on-surface text-[13px]">Router Gateway</span><span class="text-[11px] text-outline">נתב ליבה ראשי</span></div></div></td><td class="py-3 px-3 font-mono text-on-surface font-semibold text-[13px]">192.168.1.1</td><td class="py-3 px-3 font-mono text-outline text-[12px]">00:1A:2B:3C:4D:01</td><td class="py-3 px-3 text-on-surface font-medium latency-val">0.4 ms</td><td class="py-3 px-3"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-tertiary text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span> Active</span></td><td class="py-3 px-3 text-left"><button class="ping-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary hover:text-white text-primary text-[12px] font-medium transition-all" onclick="pingDevice('192.168.1.1', this)"><span class="material-symbols-outlined text-[14px]">send</span><span>Ping</span></button></td></tr><tr class="device-row hover:bg-surface-container-low/40 transition-colors"><td class="py-3 px-3"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[16px]">computer</span></div><div class="flex flex-col"><span class="font-semibold text-on-surface text-[13px]">Workstation-Dev</span><span class="text-[11px] text-outline">תחנת פיתוח ראשית</span></div></div></td><td class="py-3 px-3 font-mono text-on-surface font-semibold text-[13px]">192.168.1.10</td><td class="py-3 px-3 font-mono text-outline text-[12px]">00:1A:2B:3C:4D:10</td><td class="py-3 px-3 text-on-surface font-medium latency-val">1.2 ms</td><td class="py-3 px-3"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-tertiary text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span> Active</span></td><td class="py-3 px-3 text-left"><button class="ping-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary hover:text-white text-primary text-[12px] font-medium transition-all" onclick="pingDevice('192.168.1.10', this)"><span class="material-symbols-outlined text-[14px]">send</span><span>Ping</span></button></td></tr></tbody></table></div><div class="mt-4 pt-3 border-t border-surface-container-low flex items-center justify-between text-on-surface-variant text-[12px]"><span id="footer-count-text">טרם זוהו רשומות ב-ARP Cache המקומי</span><button class="text-primary hover:text-primary-container font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors" onclick="triggerArpScan()"><span class="material-symbols-outlined text-[16px]">refresh</span><span>רענן גילוי מכשירים</span></button></div></div>
+<div class="view-panel hidden flex flex-col bg-surface-container-lowest rounded-xl p-5 border border-surface-container-high/60 shadow-xs" id="view-devices"><div class="flex items-center justify-between pb-3.5 mb-2 border-b border-surface-container-low"><div class="flex items-center gap-2.5"><div class="w-8 h-8 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[18px]">router</span></div><div><h2 class="font-headline-sm text-base text-on-surface font-bold">מכשירים פעילים ברשת המקומית</h2><p class="text-xs text-on-surface-variant">טבלת כתובות ARP שהתגלו בזמן אמת</p></div></div><span class="text-xs font-semibold text-outline bg-surface-container-low px-2.5 py-1 rounded-full" id="device-count-badge">0 מכשירים מזוהים</span></div><div class="py-8 px-4 flex flex-col items-center text-center" id="empty-state-container"><div class="relative mb-4"><div class="w-16 h-16 rounded-2xl bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[36px]">hub</span></div><span class="absolute -top-1 -right-1 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center text-[12px] font-bold shadow-sm">+</span></div><h3 class="font-headline-sm text-lg font-bold text-on-surface mb-1.5">אין עדיין מכשירים מחוברים לרשת</h3><p class="text-body-sm text-[13px] text-on-surface-variant max-w-md leading-relaxed mb-6">כדי להתחיל לפקח, חבר את הסוכן המקומי (Agent) או בצע סריקת רשת ראשונה (ARP Scan) לגילוי התקנים בסאבנט הנוכחי.</p><div class="flex flex-wrap items-center justify-center gap-3 mb-8"><button class="flex items-center gap-2 bg-primary-container hover:bg-primary text-white text-[13px] font-semibold px-4 py-2.5 rounded-xl transition-all shadow-xs active:scale-95 cursor-pointer" onclick="triggerArpScan()"><span class="material-symbols-outlined text-[18px]">radar</span><span>סרוק רשת לגילוי מכשירים (Start First ARP Scan)</span></button><button class="flex items-center gap-2 bg-surface-container-low hover:bg-surface-container-high text-on-surface text-[13px] font-medium px-4 py-2.5 rounded-xl transition-all border border-surface-container-high cursor-pointer" onclick="openAddDeviceModal()"><span class="material-symbols-outlined text-[18px] text-primary">add_circle</span><span>הוסף מכשיר ידנית</span></button></div><div class="w-full max-w-2xl bg-surface-container-low/60 rounded-xl p-4 border border-surface-container-high/60 text-right"><div class="flex items-center gap-2 mb-3 text-xs font-bold text-on-surface"><span class="material-symbols-outlined text-[16px] text-primary">alt_route</span><span>שלבי הגדרה מהירים לתחילת עבודה:</span></div><div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-on-surface-variant"><div class="flex items-start gap-2 p-2.5 bg-surface-container-lowest rounded-lg border border-surface-container-high/50"><span class="w-5 h-5 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-[11px] shrink-0">1</span><span>ודא חיבור לאותו מתג או סאבנט (192.168.1.0/24)</span></div><div class="flex items-start gap-2 p-2.5 bg-surface-container-lowest rounded-lg border border-surface-container-high/50"><span class="w-5 h-5 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-[11px] shrink-0">2</span><span>הפעל סריקת ARP ראשונה או התקן את סוכן הניטור</span></div><div class="flex items-start gap-2 p-2.5 bg-surface-container-lowest rounded-lg border border-surface-container-high/50"><span class="w-5 h-5 rounded-full bg-primary/10 text-primary flex items-center justify-center font-bold text-[11px] shrink-0">3</span><span>צפה בטלמטריה, זמני תגובה וקצבי תעבורה בזמן אמת</span></div></div></div></div><div class="hidden w-full overflow-x-auto mt-2" id="devices-table-wrap"><table class="w-full text-right" dir="rtl"><thead><tr class="text-outline text-[11px] font-semibold uppercase tracking-wider border-b border-surface-container-low"><th class="py-2.5 px-3">שם מכשיר / סוג</th><th class="py-2.5 px-3">כתובת IP</th><th class="py-2.5 px-3">כתובת פיזית (MAC)</th><th class="py-2.5 px-3">זמן תגובה</th><th class="py-2.5 px-3">סטטוס</th><th class="py-2.5 px-3 text-left">פעולה</th></tr></thead><tbody class="text-[13px] divide-y divide-surface-container-low/70" id="device-table-body"><tr class="device-row hover:bg-surface-container-low/40 transition-colors"><td class="py-3 px-3"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[16px]">router</span></div><div class="flex flex-col"><span class="font-semibold text-on-surface text-[13px]">Router Gateway</span><span class="text-[11px] text-outline">נתב ליבה ראשי</span></div></div></td><td class="py-3 px-3 font-mono text-on-surface font-semibold text-[13px]">192.168.1.1</td><td class="py-3 px-3 font-mono text-outline text-[12px]">00:1A:2B:3C:4D:01</td><td class="py-3 px-3 text-on-surface font-medium latency-val">0.4 ms</td><td class="py-3 px-3"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-tertiary text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span> Active</span></td><td class="py-3 px-3 text-left"><button class="ping-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary hover:text-white text-primary text-[12px] font-medium transition-all" onclick="pingDevice('192.168.1.1', this)"><span class="material-symbols-outlined text-[14px]">send</span><span>Ping</span></button></td></tr><tr class="device-row hover:bg-surface-container-low/40 transition-colors"><td class="py-3 px-3"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[16px]">computer</span></div><div class="flex flex-col"><span class="font-semibold text-on-surface text-[13px]">Workstation-Dev</span><span class="text-[11px] text-outline">תחנת פיתוח ראשית</span></div></div></td><td class="py-3 px-3 font-mono text-on-surface font-semibold text-[13px]">192.168.1.10</td><td class="py-3 px-3 font-mono text-outline text-[12px]">00:1A:2B:3C:4D:10</td><td class="py-3 px-3 text-on-surface font-medium latency-val">1.2 ms</td><td class="py-3 px-3"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-tertiary text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span> Active</span></td><td class="py-3 px-3 text-left"><button class="ping-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary hover:text-white text-primary text-[12px] font-medium transition-all" onclick="pingDevice('192.168.1.10', this)"><span class="material-symbols-outlined text-[14px]">send</span><span>Ping</span></button></td></tr></tbody></table></div><div class="mt-4 pt-3 border-t border-surface-container-low flex items-center justify-between text-on-surface-variant text-[12px]"><span id="footer-count-text">טרם זוהו רשומות ב-ARP Cache המקומי</span><button class="text-primary hover:text-primary-container font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors" onclick="triggerArpScan()"><span class="material-symbols-outlined text-[16px]">refresh</span><span>רענן גילוי מכשירים</span></button></div></div>
 <!-- VIEW 3: SCAN LOG -->
 <div class="view-panel hidden flex flex-col gap-4" id="view-scanlog">
 <!-- Sleek Clean Scapy Live Terminal -->
@@ -469,9 +497,9 @@ tailwind.config = {
     }
   }
 
-  // Realistic ARP Scan Interaction
+  // Real ARP Scan: calls the backend, which runs an actual scapy ARP sweep of the local subnet
   let isScanning = false;
-  function triggerArpScan() {
+  async function triggerArpScan() {
     if (isScanning) return;
     isScanning = true;
 
@@ -494,70 +522,202 @@ tailwind.config = {
       consoleBox.scrollTop = consoleBox.scrollHeight;
     }
 
-    setTimeout(() => {
-      scanIcon.classList.remove('spinning');
-      scanText.textContent = 'סריקת רשת מהירה (ARP Scan)';
-      scanBtn.classList.remove('opacity-90', 'cursor-wait');
-      isScanning = false;
+    let data = null;
+    let requestFailed = false;
+    try {
+      const res = await fetch('/api/scan', { method: 'POST' });
+      data = await res.json();
+    } catch (err) {
+      requestFailed = true;
+    }
 
-      if (lastScanTime) {
-        lastScanTime.textContent = 'ממש עכשיו';
-      }
+    scanIcon.classList.remove('spinning');
+    scanText.textContent = 'סריקת רשת מהירה (ARP Scan)';
+    scanBtn.classList.remove('opacity-90', 'cursor-wait');
+    isScanning = false;
 
-      // Add result lines in console
+    if (requestFailed || !data || !data.ok) {
+      const errorMessage = (data && data.error) || 'הסריקה נכשלה - בדוק חיבור לשרת';
       if (consoleBox) {
-        const p1 = document.createElement('p');
-        p1.className = 'text-emerald-400';
-        p1.innerText = `> ARP reply from 192.168.1.1 (00:1A:2B:3C:4D:01) in 0.4ms`;
-        consoleBox.appendChild(p1);
-
-        const p1b = document.createElement('p');
-        p1b.className = 'text-emerald-400';
-        p1b.innerText = `> ARP reply from 192.168.1.10 (00:1A:2B:3C:4D:10) in 1.2ms`;
-        consoleBox.appendChild(p1b);
-
-        const p2 = document.createElement('p');
-        p2.className = 'text-emerald-400 font-bold';
-        p2.innerText = `[✓] Scan complete: 2/2 devices verified online (0 dropped)`;
-        consoleBox.appendChild(p2);
+        const errLine = document.createElement('p');
+        errLine.className = 'text-rose-400 font-bold';
+        errLine.innerText = `[✗] ${errorMessage}`;
+        consoleBox.appendChild(errLine);
         consoleBox.scrollTop = consoleBox.scrollHeight;
       }
+      showToast(errorMessage, 'error');
+      return;
+    }
 
-      revealDiscoveredDevices();
-      showToast('סריקת ה-ARP הסתיימה: 2 צמתים אותרו בהצלחה', 'check_circle');
-    }, 900);
+    if (lastScanTime) {
+      lastScanTime.textContent = 'ממש עכשיו';
+    }
+    const subnetEl = document.getElementById('overview-active-subnet');
+    if (subnetEl && data.subnet) subnetEl.textContent = data.subnet;
+
+    // Add result lines in console, one per device actually found
+    if (consoleBox) {
+      data.devices.forEach(d => {
+        const line = document.createElement('p');
+        line.className = 'text-emerald-400';
+        line.innerText = `> ARP reply from ${d.ip} (${d.mac})`;
+        consoleBox.appendChild(line);
+      });
+      const done = document.createElement('p');
+      done.className = 'text-emerald-400 font-bold';
+      done.innerText = `[✓] Scan complete: ${data.count} device(s) verified online`;
+      consoleBox.appendChild(done);
+      consoleBox.scrollTop = consoleBox.scrollHeight;
+    }
+
+    lastScanDevices = data.devices;
+    mergeAndRenderDevices();
+    showToast(`סריקת ה-ARP הסתיימה: ${data.count} מכשירים אותרו בפועל`, 'check_circle');
   }
 
-  // Switches the device panel from the empty state to the populated table,
-  // and syncs the summary numbers (badge, footer, metric cards) to match.
-  function revealDiscoveredDevices() {
+  // Devices found by the last real ARP scan, and devices added manually - kept
+  // separate so a new scan never wipes out devices the user added by hand.
+  let lastScanDevices = [];
+  let manualDevices = [];
+
+  function escapeHtml(text) {
+    const div = document.createElement('div');
+    div.textContent = text;
+    return div.innerHTML;
+  }
+
+  // Combines the last scan's results with manually added devices (a manual
+  // entry is skipped if the scan already found that same IP live) and renders them.
+  function mergeAndRenderDevices() {
+    const scanIps = new Set(lastScanDevices.map(d => d.ip));
+    const merged = lastScanDevices.map(d => ({ ip: d.ip, mac: d.mac, manual: false }));
+    manualDevices.forEach(d => {
+      if (!scanIps.has(d.ip)) {
+        merged.push({ ip: d.ip, mac: d.mac, name: d.name, manual: true });
+      }
+    });
+    merged.sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
+    revealDiscoveredDevices(merged);
+  }
+
+  // Loads devices previously added by hand (stored on the server) so they still
+  // show up after a page refresh, even before any ARP scan has run.
+  async function loadManualDevices() {
+    try {
+      const res = await fetch('/api/devices');
+      const data = await res.json();
+      if (res.ok && data.devices) {
+        manualDevices = data.devices;
+        mergeAndRenderDevices();
+      }
+    } catch (err) {
+      // No connection yet - manual devices just won't show until the next successful load.
+    }
+  }
+  loadManualDevices();
+
+  function openAddDeviceModal() {
+    document.getElementById('add-device-name').value = '';
+    document.getElementById('add-device-ip').value = '';
+    document.getElementById('add-device-mac').value = '';
+    document.getElementById('add-device-error').classList.add('hidden');
+    document.getElementById('add-device-modal').classList.remove('hidden');
+  }
+
+  function closeAddDeviceModal() {
+    document.getElementById('add-device-modal').classList.add('hidden');
+  }
+
+  async function submitAddDevice() {
+    const name = document.getElementById('add-device-name').value.trim();
+    const ip = document.getElementById('add-device-ip').value.trim();
+    const mac = document.getElementById('add-device-mac').value.trim();
+    const errorEl = document.getElementById('add-device-error');
+    const submitBtn = document.getElementById('add-device-submit');
+
+    errorEl.classList.add('hidden');
+    submitBtn.disabled = true;
+
+    let res, data;
+    try {
+      res = await fetch('/api/devices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, ip, mac }),
+      });
+      data = await res.json();
+    } catch (err) {
+      submitBtn.disabled = false;
+      errorEl.textContent = 'שגיאת תקשורת מול השרת';
+      errorEl.classList.remove('hidden');
+      return;
+    }
+
+    submitBtn.disabled = false;
+    if (!res.ok) {
+      errorEl.textContent = data.error || 'שגיאה בהוספת המכשיר';
+      errorEl.classList.remove('hidden');
+      return;
+    }
+
+    manualDevices.push(data);
+    mergeAndRenderDevices();
+    closeAddDeviceModal();
+    showToast(`המכשיר "${data.name}" נוסף בהצלחה`, 'check_circle');
+  }
+
+  // Populates the device panel with the devices a real scan found and/or the
+  // user added by hand, and syncs the summary numbers (badge, footer, metric cards) to match.
+  function revealDiscoveredDevices(devices) {
+    devices = devices || [];
     const emptyState = document.getElementById('empty-state-container');
     const tableWrap = document.getElementById('devices-table-wrap');
-    if (emptyState) emptyState.classList.add('hidden');
-    if (tableWrap) tableWrap.classList.remove('hidden');
+    const tbody = document.getElementById('device-table-body');
+    const count = devices.length;
+
+    if (count === 0) {
+      if (tableWrap) tableWrap.classList.add('hidden');
+      if (emptyState) emptyState.classList.remove('hidden');
+    } else {
+      if (emptyState) emptyState.classList.add('hidden');
+      if (tableWrap) tableWrap.classList.remove('hidden');
+      if (tbody) {
+        tbody.innerHTML = '';
+        devices.forEach(d => {
+          const row = document.createElement('tr');
+          row.className = 'device-row hover:bg-surface-container-low/40 transition-colors';
+          const label = d.manual ? escapeHtml(d.name || 'מכשיר שנוסף ידנית') : 'מכשיר ברשת';
+          const sublabel = d.manual ? 'נוסף ידנית' : 'זוהה ב-ARP Scan';
+          const macDisplay = d.mac ? d.mac : '—';
+          row.innerHTML = `
+            <td class="py-3 px-3"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[16px]">${d.manual ? 'edit_note' : 'devices_other'}</span></div><div class="flex flex-col"><span class="font-semibold text-on-surface text-[13px]">${label}</span><span class="text-[11px] text-outline">${sublabel}</span></div></div></td>
+            <td class="py-3 px-3 font-mono text-on-surface font-semibold text-[13px]">${d.ip}</td>
+            <td class="py-3 px-3 font-mono text-outline text-[12px]">${macDisplay}</td>
+            <td class="py-3 px-3 text-on-surface font-medium latency-val" id="lat-${d.ip.replace(/\./g, '-')}">--</td>
+            <td class="py-3 px-3"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-tertiary text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span> Active</span></td>
+            <td class="py-3 px-3 text-left"><button class="ping-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary hover:text-white text-primary text-[12px] font-medium transition-all" onclick="pingDevice('${d.ip}', this)"><span class="material-symbols-outlined text-[14px]">send</span><span>Ping</span></button></td>
+          `;
+          tbody.appendChild(row);
+        });
+      }
+    }
 
     const badge = document.getElementById('device-count-badge');
-    if (badge) badge.textContent = '2 מכשירים מזוהים';
+    if (badge) badge.textContent = `${count} מכשירים מזוהים`;
 
     const footerText = document.getElementById('footer-count-text');
-    if (footerText) footerText.textContent = 'מוצגים 2 מתוך 2 רשומות מזוהות ב-Cache';
+    if (footerText) footerText.textContent = count === 0
+      ? 'לא נמצאו רשומות ב-ARP Cache המקומי'
+      : `מוצגים ${count} מתוך ${count} רשומות מזוהות ב-Cache`;
 
     const devicesCount = document.getElementById('metric-devices-count');
-    if (devicesCount) devicesCount.textContent = '2';
+    if (devicesCount) devicesCount.textContent = String(count);
     const devicesTotal = document.getElementById('metric-devices-total');
-    if (devicesTotal) devicesTotal.textContent = '/ 2 מחוברים';
+    if (devicesTotal) devicesTotal.textContent = `/ ${count} מחוברים`;
     const devicesSub = document.getElementById('metric-devices-sub');
-    if (devicesSub) devicesSub.textContent = '100% ניצול סגמנט LAN פעיל';
-
-    const avgLatency = document.getElementById('metric-avg-latency');
-    if (avgLatency) avgLatency.textContent = '0.8';
-    const latencySub = document.getElementById('metric-latency-sub');
-    if (latencySub) latencySub.textContent = 'יציב ומעולה (ICMP Echo)';
-
-    const bandwidth = document.getElementById('metric-bandwidth');
-    if (bandwidth) bandwidth.textContent = '12.4';
-    const bandwidthSub = document.getElementById('metric-bandwidth-sub');
-    if (bandwidthSub) bandwidthSub.textContent = 'סריקת מנות Scapy פעילה';
+    if (devicesSub) devicesSub.textContent = count === 0
+      ? 'לא זוהו מכשירים עדיין'
+      : `${count} מכשירים פעילים בסגמנט LAN`;
   }
 
   // Interactive Ping Button Logic

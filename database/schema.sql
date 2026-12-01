@@ -25,3 +25,13 @@ CREATE TABLE IF NOT EXISTS device_reports (
     devices_found   INTEGER,
     reported_at     TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+-- Devices added manually from the website dashboard (not discovered by an ARP scan)
+CREATE TABLE IF NOT EXISTS manual_devices (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT NOT NULL,
+    ip_address  TEXT NOT NULL,
+    mac_address TEXT,
+    added_by    INTEGER REFERENCES users(id),
+    created_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
