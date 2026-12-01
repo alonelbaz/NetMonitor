@@ -277,6 +277,21 @@ def api_add_device():
     return jsonify(id=cur.lastrowid, name=name, ip=ip, mac=mac or None), 201
 
 
+@app.route("/api/devices/<int:device_id>", methods=["DELETE"])
+def api_delete_device(device_id):
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    db = get_db()
+    existing = db.execute("SELECT id FROM manual_devices WHERE id = ?", (device_id,)).fetchone()
+    if not existing:
+        return jsonify(error="המכשיר לא נמצא"), 404
+
+    db.execute("DELETE FROM manual_devices WHERE id = ?", (device_id,))
+    db.commit()
+    return jsonify(message="המכשיר נמחק בהצלחה")
+
+
 # ---------- API ----------
 
 @app.route("/api/signup", methods=["POST"])

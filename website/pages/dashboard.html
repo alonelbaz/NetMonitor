@@ -593,7 +593,7 @@ tailwind.config = {
     const merged = lastScanDevices.map(d => ({ ip: d.ip, mac: d.mac, manual: false }));
     manualDevices.forEach(d => {
       if (!scanIps.has(d.ip)) {
-        merged.push({ ip: d.ip, mac: d.mac, name: d.name, manual: true });
+        merged.push({ id: d.id, ip: d.ip, mac: d.mac, name: d.name, manual: true });
       }
     });
     merged.sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
@@ -666,6 +666,28 @@ tailwind.config = {
     showToast(`המכשיר "${data.name}" נוסף בהצלחה`, 'check_circle');
   }
 
+  async function deleteManualDevice(id) {
+    if (!confirm('למחוק את המכשיר הזה?')) return;
+
+    let res;
+    try {
+      res = await fetch(`/api/devices/${id}`, { method: 'DELETE' });
+    } catch (err) {
+      showToast('שגיאת תקשורת מול השרת', 'error');
+      return;
+    }
+
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      showToast(data.error || 'מחיקת המכשיר נכשלה', 'error');
+      return;
+    }
+
+    manualDevices = manualDevices.filter(d => d.id !== id);
+    mergeAndRenderDevices();
+    showToast('המכשיר נמחק בהצלחה', 'check_circle');
+  }
+
   // Populates the device panel with the devices a real scan found and/or the
   // user added by hand, and syncs the summary numbers (badge, footer, metric cards) to match.
   function revealDiscoveredDevices(devices) {
@@ -689,13 +711,16 @@ tailwind.config = {
           const label = d.manual ? escapeHtml(d.name || 'מכשיר שנוסף ידנית') : 'מכשיר ברשת';
           const sublabel = d.manual ? 'נוסף ידנית' : 'זוהה ב-ARP Scan';
           const macDisplay = d.mac ? d.mac : '—';
+          const deleteBtn = d.manual
+            ? `<button class="delete-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-error hover:text-white text-error text-[12px] font-medium transition-all" onclick="deleteManualDevice(${d.id})"><span class="material-symbols-outlined text-[14px]">delete</span><span>מחק</span></button>`
+            : '';
           row.innerHTML = `
             <td class="py-3 px-3"><div class="flex items-center gap-2.5"><div class="w-7 h-7 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[16px]">${d.manual ? 'edit_note' : 'devices_other'}</span></div><div class="flex flex-col"><span class="font-semibold text-on-surface text-[13px]">${label}</span><span class="text-[11px] text-outline">${sublabel}</span></div></div></td>
             <td class="py-3 px-3 font-mono text-on-surface font-semibold text-[13px]">${d.ip}</td>
             <td class="py-3 px-3 font-mono text-outline text-[12px]">${macDisplay}</td>
             <td class="py-3 px-3 text-on-surface font-medium latency-val" id="lat-${d.ip.replace(/\./g, '-')}">--</td>
             <td class="py-3 px-3"><span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-tertiary text-[11px] font-semibold"><span class="w-1.5 h-1.5 rounded-full bg-tertiary"></span> Active</span></td>
-            <td class="py-3 px-3 text-left"><button class="ping-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary hover:text-white text-primary text-[12px] font-medium transition-all" onclick="pingDevice('${d.ip}', this)"><span class="material-symbols-outlined text-[14px]">send</span><span>Ping</span></button></td>
+            <td class="py-3 px-3 text-left"><div class="flex items-center justify-end gap-1.5"><button class="ping-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-primary hover:text-white text-primary text-[12px] font-medium transition-all" onclick="pingDevice('${d.ip}', this)"><span class="material-symbols-outlined text-[14px]">send</span><span>Ping</span></button>${deleteBtn}</div></td>
           `;
           tbody.appendChild(row);
         });
