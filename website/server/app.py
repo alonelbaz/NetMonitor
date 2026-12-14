@@ -2,6 +2,7 @@ import os
 import re
 import socket
 import sqlite3
+import subprocess
 
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, g, jsonify, redirect, request, send_from_directory, session, url_for
@@ -14,6 +15,15 @@ try:
     SCAPY_AVAILABLE = True
 except Exception:
     SCAPY_AVAILABLE = False
+
+IP_PATTERN = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
+MAC_PATTERN = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+def is_valid_ip(ip):
+    if not IP_PATTERN.match(ip):
+        return False
+    return all(0 <= int(part) <= 255 for part in ip.split("."))
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBSITE_DIR = os.path.normpath(os.path.join(BASE_DIR, ".."))
@@ -227,17 +237,48 @@ def api_scan():
     return jsonify(ok=True, subnet=subnet, local_ip=local_ip, count=len(devices), devices=devices)
 
 
+# ---------- Ping (real ICMP round-trip time) ----------
+
+PING_TIME_PATTERN = re.compile(r"time[=<]\s*(\d+(?:\.\d+)?)\s*ms", re.IGNORECASE)
+
+
+def ping_host(ip):
+    try:
+        result = subprocess.run(
+            ["ping", "-n", "1", "-w", "1500", ip],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "לא התקבלה תגובה בזמן (Timeout)"
+    except Exception as exc:
+        return None, f"שגיאה בהרצת ping: {exc}"
+
+    match = PING_TIME_PATTERN.search(result.stdout)
+    if match:
+        return float(match.group(1)), None
+    return None, "המכשיר לא הגיב (Request timed out / Host unreachable)"
+
+
+@app.route("/api/ping", methods=["POST"])
+def api_ping():
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    data = request.get_json(silent=True) or {}
+    ip = (data.get("ip") or "").strip()
+    if not is_valid_ip(ip):
+        return jsonify(error="כתובת IP לא תקינה"), 400
+
+    latency_ms, ping_error = ping_host(ip)
+    if ping_error:
+        return jsonify(ok=False, error=ping_error)
+
+    return jsonify(ok=True, latency_ms=latency_ms)
+
+
 # ---------- Manually added devices ----------
-
-IP_PATTERN = re.compile(r"^(\d{1,3}\.){3}\d{1,3}$")
-MAC_PATTERN = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
-
-
-def is_valid_ip(ip):
-    if not IP_PATTERN.match(ip):
-        return False
-    return all(0 <= int(part) <= 255 for part in ip.split("."))
-
 
 @app.route("/api/devices", methods=["GET"])
 def api_list_devices():

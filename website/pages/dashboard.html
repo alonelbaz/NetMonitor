@@ -819,43 +819,77 @@ tailwind.config = {
   }
 
   // Interactive Ping Button Logic
-  function pingDevice(ip, buttonElement) {
+  // Real ICMP ping: calls the backend, which runs the system's own ping
+  // command against the device and parses the real round-trip time.
+  async function pingDevice(ip, buttonElement) {
     const originalContent = buttonElement.innerHTML;
     buttonElement.disabled = true;
     buttonElement.innerHTML = `<span class="material-symbols-outlined text-[13px] spinning">sync</span><span>Ping...</span>`;
 
     const consoleBox = document.getElementById('cli-output');
+    const latElement = document.getElementById('lat-' + ip.replace(/\./g, '-'));
 
-    setTimeout(() => {
-      const rtt = (Math.random() * (1.4 - 0.3) + 0.3).toFixed(2);
-      buttonElement.innerHTML = `<span class="material-symbols-outlined text-[14px] text-tertiary">done</span><span>${rtt} ms</span>`;
-      buttonElement.classList.add('bg-emerald-50', 'text-tertiary');
+    let data = null;
+    let requestFailed = false;
+    try {
+      const res = await fetch('/api/ping', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ip }),
+      });
+      data = await res.json();
+      if (!res.ok) requestFailed = true;
+    } catch (err) {
+      requestFailed = true;
+    }
 
-      // Update row latency display
-      const latElement = document.getElementById('lat-' + ip.replace(/\./g, '-'));
-      if (latElement) {
-        latElement.textContent = `${rtt} ms`;
-        latElement.classList.add('text-tertiary');
-        setTimeout(() => latElement.classList.remove('text-tertiary'), 2000);
-      }
+    if (requestFailed || !data || !data.ok) {
+      const errorMessage = (data && data.error) || 'שגיאת תקשורת מול השרת';
+      buttonElement.innerHTML = `<span class="material-symbols-outlined text-[14px] text-error">close</span><span>אין תגובה</span>`;
+      buttonElement.classList.add('bg-error-container/40', 'text-error');
 
-      // Append ICMP entry to console
       if (consoleBox) {
-        const newEntry = document.createElement('p');
-        newEntry.className = 'text-sky-300';
-        newEntry.innerText = `[ICMP-Echo] ${ip}: seq=1 bytes=64 time=${rtt}ms TTL=64`;
-        consoleBox.appendChild(newEntry);
+        const errLine = document.createElement('p');
+        errLine.className = 'text-rose-400';
+        errLine.innerText = `[ICMP-Echo] ${ip}: ${errorMessage}`;
+        consoleBox.appendChild(errLine);
         consoleBox.scrollTop = consoleBox.scrollHeight;
       }
-
-      showToast(`תגובת Ping מ-${ip}: ${rtt}ms (OK)`, 'network_ping');
+      showToast(`Ping ל-${ip} נכשל: ${errorMessage}`, 'error');
 
       setTimeout(() => {
         buttonElement.innerHTML = originalContent;
-        buttonElement.classList.remove('bg-emerald-50', 'text-tertiary');
+        buttonElement.classList.remove('bg-error-container/40', 'text-error');
         buttonElement.disabled = false;
       }, 2500);
-    }, 450);
+      return;
+    }
+
+    const rtt = data.latency_ms;
+    buttonElement.innerHTML = `<span class="material-symbols-outlined text-[14px] text-tertiary">done</span><span>${rtt} ms</span>`;
+    buttonElement.classList.add('bg-emerald-50', 'text-tertiary');
+
+    if (latElement) {
+      latElement.textContent = `${rtt} ms`;
+      latElement.classList.add('text-tertiary');
+      setTimeout(() => latElement.classList.remove('text-tertiary'), 2000);
+    }
+
+    if (consoleBox) {
+      const newEntry = document.createElement('p');
+      newEntry.className = 'text-sky-300';
+      newEntry.innerText = `[ICMP-Echo] ${ip}: seq=1 time=${rtt}ms`;
+      consoleBox.appendChild(newEntry);
+      consoleBox.scrollTop = consoleBox.scrollHeight;
+    }
+
+    showToast(`תגובת Ping מ-${ip}: ${rtt}ms (OK)`, 'network_ping');
+
+    setTimeout(() => {
+      buttonElement.innerHTML = originalContent;
+      buttonElement.classList.remove('bg-emerald-50', 'text-tertiary');
+      buttonElement.disabled = false;
+    }, 2500);
   }
 
   // Toggle All Devices Expansion
