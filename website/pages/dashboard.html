@@ -364,6 +364,32 @@ tailwind.config = {
 <span class="text-tertiary font-mono">0 dropped packets</span>
 </div>
 </div>
+<!-- Real Monitoring Reports from the Socket Server -->
+<div class="bg-surface-container-lowest p-4 rounded-xl border border-surface-container-high/60 shadow-xs flex flex-col">
+<div class="flex items-center justify-between mb-2.5">
+<div class="flex items-center gap-2">
+<span class="material-symbols-outlined text-[18px] text-primary">monitor_heart</span>
+<h3 class="font-headline-sm text-sm font-bold text-on-surface">דיווחי ניטור אחרונים (שרת Socket)</h3>
+</div>
+<button class="text-[11px] text-primary hover:text-primary-container font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors" onclick="loadMonitoringReports()"><span class="material-symbols-outlined text-[14px]">refresh</span><span>רענן</span></button>
+</div>
+<p class="text-xs text-on-surface-variant mb-2.5">נתונים אמיתיים שהתקבלו משרת הניטור (monitoring/server.py, TCP 9000) בעקבות פקודת REPORT מ-client.py, ונשמרו בטבלת device_reports.</p>
+<div class="text-xs text-outline text-center py-4" id="reports-empty">טרם התקבלו דיווחים. הרץ את start_monitor_server.bat ואת start_client.bat, התחבר ושלח את הפקודה REPORT.</div>
+<div class="hidden w-full overflow-x-auto" id="reports-table-wrap">
+<table class="w-full text-right text-[12px]" dir="rtl">
+<thead><tr class="text-outline text-[11px] font-semibold uppercase tracking-wider border-b border-surface-container-low">
+<th class="py-2 px-2">מחשב</th>
+<th class="py-2 px-2">IP</th>
+<th class="py-2 px-2">CPU</th>
+<th class="py-2 px-2">זיכרון</th>
+<th class="py-2 px-2">דיסק</th>
+<th class="py-2 px-2">מכשירים ברשת</th>
+<th class="py-2 px-2">זמן דיווח</th>
+</tr></thead>
+<tbody class="divide-y divide-surface-container-low/70" id="reports-table-body"></tbody>
+</table>
+</div>
+</div>
 <!-- Environment & Capstone Scope Card -->
 <div class="bg-surface-container-lowest p-4 rounded-xl border border-surface-container-high/60 shadow-xs flex flex-col">
 <div class="flex items-center gap-2 mb-2.5">
@@ -440,6 +466,10 @@ tailwind.config = {
     const target = document.getElementById('view-' + viewName);
     if (target) {
       target.classList.remove('hidden');
+    }
+
+    if (viewName === 'scanlog') {
+      loadMonitoringReports();
     }
 
     // Update active state on sidebar items
@@ -615,6 +645,49 @@ tailwind.config = {
     }
   }
   loadManualDevices();
+
+  // Loads real system reports sent through the socket monitoring server
+  // (monitoring/server.py, via client.py's REPORT command) and renders them.
+  async function loadMonitoringReports() {
+    const emptyEl = document.getElementById('reports-empty');
+    const wrapEl = document.getElementById('reports-table-wrap');
+    const bodyEl = document.getElementById('reports-table-body');
+    if (!emptyEl || !wrapEl || !bodyEl) return;
+
+    let data;
+    try {
+      const res = await fetch('/api/reports');
+      data = await res.json();
+      if (!res.ok || !data.reports) return;
+    } catch (err) {
+      return;
+    }
+
+    if (data.reports.length === 0) {
+      emptyEl.classList.remove('hidden');
+      wrapEl.classList.add('hidden');
+      return;
+    }
+
+    emptyEl.classList.add('hidden');
+    wrapEl.classList.remove('hidden');
+    bodyEl.innerHTML = '';
+    data.reports.forEach(r => {
+      const row = document.createElement('tr');
+      const pct = v => (v === null || v === undefined) ? '—' : `${Number(v).toFixed(1)}%`;
+      row.innerHTML = `
+        <td class="py-2 px-2 font-medium text-on-surface">${escapeHtml(r.hostname)}</td>
+        <td class="py-2 px-2 font-mono text-outline">${r.ip_address ? escapeHtml(r.ip_address) : '—'}</td>
+        <td class="py-2 px-2">${pct(r.cpu_percent)}</td>
+        <td class="py-2 px-2">${pct(r.memory_percent)}</td>
+        <td class="py-2 px-2">${pct(r.disk_percent)}</td>
+        <td class="py-2 px-2">${r.devices_found ?? '—'}</td>
+        <td class="py-2 px-2 text-outline">${escapeHtml(r.reported_at)}</td>
+      `;
+      bodyEl.appendChild(row);
+    });
+  }
+  loadMonitoringReports();
 
   function openAddDeviceModal() {
     document.getElementById('add-device-name').value = '';

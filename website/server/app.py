@@ -292,6 +292,26 @@ def api_delete_device(device_id):
     return jsonify(message="המכשיר נמחק בהצלחה")
 
 
+# ---------- Monitoring reports (from the socket server / client.py) ----------
+
+@app.route("/api/reports", methods=["GET"])
+def api_list_reports():
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    db = get_db()
+    rows = db.execute(
+        """
+        SELECT id, hostname, ip_address, cpu_percent, memory_percent, disk_percent,
+               devices_found, reported_at
+        FROM device_reports
+        ORDER BY reported_at DESC, id DESC
+        LIMIT 20
+        """
+    ).fetchall()
+    return jsonify(reports=[dict(r) for r in rows])
+
+
 # ---------- API ----------
 
 @app.route("/api/signup", methods=["POST"])
