@@ -226,8 +226,8 @@ tailwind.config = {
 <span class="font-body-sm text-[12px] text-on-surface font-medium">Local Core 01</span>
 </div>
 <div class="flex items-center gap-1">
-<span class="w-2 h-2 rounded-full bg-tertiary"></span>
-<span class="text-[11px] text-tertiary font-medium">חי</span>
+<span class="w-2 h-2 rounded-full bg-tertiary" id="agent-status-dot"></span>
+<span class="text-[11px] text-tertiary font-medium" id="agent-status-text">בודק...</span>
 </div>
 </div>
 </div>
@@ -331,10 +331,10 @@ tailwind.config = {
 <div class="w-11 h-11 rounded-xl bg-surface-container-low flex items-center justify-center text-tertiary"><span class="material-symbols-outlined text-[22px]">shield</span></div>
 <div class="flex flex-col">
 <span class="text-[15px] font-semibold text-on-surface">התראות פתוחות</span>
-<span class="text-[12px] text-tertiary">הרשת מאובטחת • אין חריגות רשת</span>
+<span class="text-[12px] text-tertiary" id="alerts-sub">טרם נבדק</span>
 </div>
 </div>
-<span class="text-2xl font-bold text-tertiary tracking-tight">0</span>
+<span class="text-2xl font-bold text-tertiary tracking-tight" id="alerts-count">--</span>
 </div>
 </div>
 </div>
@@ -430,7 +430,7 @@ tailwind.config = {
 <div class="flex items-center gap-4 text-outline font-mono">
 <span>Engine: v4.2.1-prod</span>
 <span>Protocol: Scapy+ARP</span>
-<span class="text-tertiary font-semibold">Sync: 12ms</span>
+<span class="text-tertiary font-semibold" id="footer-sync">Sync: --</span>
 </div>
 </div>
 </footer>
@@ -602,6 +602,7 @@ tailwind.config = {
 
     lastScanDevices = data.devices;
     mergeAndRenderDevices();
+    refreshOverviewStats();
     showToast(`סריקת ה-ARP הסתיימה: ${data.count} מכשירים אותרו בפועל`, 'check_circle');
   }
 
@@ -620,10 +621,10 @@ tailwind.config = {
   // entry is skipped if the scan already found that same IP live) and renders them.
   function mergeAndRenderDevices() {
     const scanIps = new Set(lastScanDevices.map(d => d.ip));
-    const merged = lastScanDevices.map(d => ({ ip: d.ip, mac: d.mac, manual: false }));
+    const merged = lastScanDevices.map(d => ({ ip: d.ip, mac: d.mac, hostname: d.hostname, vendor: d.vendor, manual: false }));
     manualDevices.forEach(d => {
       if (!scanIps.has(d.ip)) {
-        merged.push({ id: d.id, ip: d.ip, mac: d.mac, name: d.name, manual: true });
+        merged.push({ id: d.id, ip: d.ip, mac: d.mac, name: d.name, hostname: d.hostname, vendor: d.vendor, manual: true });
       }
     });
     merged.sort((a, b) => a.ip.localeCompare(b.ip, undefined, { numeric: true }));
@@ -643,6 +644,9 @@ tailwind.config = {
     } catch (err) {
       // No connection yet - manual devices just won't show until the next successful load.
     }
+    // Runs after manualDevices is populated (success or not), so the initial
+    // Overview stats are computed from the real device list, not an empty one.
+    refreshOverviewStats();
   }
   loadManualDevices();
 
@@ -688,6 +692,107 @@ tailwind.config = {
     });
   }
   loadMonitoringReports();
+
+  // Returns the IPs of every device we currently know about (manual + last
+  // scan), deduplicated - this is the real device set the Overview stats
+  // below are computed from, not a placeholder list.
+  function knownDeviceIps() {
+    const ips = new Set();
+    manualDevices.forEach(d => ips.add(d.ip));
+    lastScanDevices.forEach(d => ips.add(d.ip));
+    return Array.from(ips);
+  }
+
+  // Refreshes every Overview stat that used to be a fixed placeholder:
+  // pings every known device for a real average response time and a real
+  // "not responding" count, and asks the server for real bandwidth and
+  // monitoring-server-alive status.
+  async function refreshOverviewStats() {
+    const avgLatencyEl = document.getElementById('metric-avg-latency');
+    const latencySubEl = document.getElementById('metric-latency-sub');
+    const alertsCountEl = document.getElementById('alerts-count');
+    const alertsSubEl = document.getElementById('alerts-sub');
+    const bandwidthEl = document.getElementById('metric-bandwidth');
+    const bandwidthSubEl = document.getElementById('metric-bandwidth-sub');
+    const agentDotEl = document.getElementById('agent-status-dot');
+    const agentTextEl = document.getElementById('agent-status-text');
+    const syncEl = document.getElementById('footer-sync');
+
+    const ips = knownDeviceIps();
+    const latencies = [];
+    let failures = 0;
+
+    for (const ip of ips) {
+      try {
+        const res = await fetch('/api/ping', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip }),
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          latencies.push(data.latency_ms);
+        } else {
+          failures++;
+        }
+      } catch (err) {
+        failures++;
+      }
+    }
+
+    if (ips.length === 0) {
+      if (avgLatencyEl) avgLatencyEl.textContent = '--';
+      if (latencySubEl) latencySubEl.textContent = 'אין מכשירים לבדיקה עדיין';
+    } else if (latencies.length === 0) {
+      if (avgLatencyEl) avgLatencyEl.textContent = '--';
+      if (latencySubEl) latencySubEl.textContent = 'כל המכשירים הידועים לא הגיבו';
+    } else {
+      const avg = latencies.reduce((a, b) => a + b, 0) / latencies.length;
+      if (avgLatencyEl) avgLatencyEl.textContent = avg.toFixed(1);
+      if (latencySubEl) latencySubEl.textContent = `ממוצע אמיתי מתוך ${latencies.length}/${ips.length} מכשירים שהגיבו`;
+    }
+
+    if (alertsCountEl) {
+      alertsCountEl.textContent = String(failures);
+      alertsCountEl.classList.toggle('text-tertiary', failures === 0);
+      alertsCountEl.classList.toggle('text-error', failures > 0);
+    }
+    if (alertsSubEl) {
+      alertsSubEl.textContent = ips.length === 0
+        ? 'אין מכשירים לבדיקה עדיין'
+        : (failures === 0 ? 'כל המכשירים הידועים הגיבו ל-Ping' : `${failures} מתוך ${ips.length} מכשירים לא הגיבו`);
+      alertsSubEl.classList.toggle('text-tertiary', failures === 0);
+      alertsSubEl.classList.toggle('text-error', failures > 0);
+    }
+
+    const t0 = performance.now();
+    try {
+      const res = await fetch('/api/system-status');
+      const data = await res.json();
+      const rtt = Math.round(performance.now() - t0);
+
+      if (res.ok && data.ok) {
+        if (bandwidthEl) bandwidthEl.textContent = data.bandwidth_mbps.toFixed(2);
+        if (bandwidthSubEl) {
+          bandwidthSubEl.textContent = data.bandwidth_mbps > 0
+            ? 'תעבורה אמיתית שנמדדה בשרת (psutil)'
+            : 'אין תעבורת רשת מדודה כרגע בשרת';
+        }
+        if (agentDotEl) {
+          agentDotEl.classList.toggle('bg-tertiary', data.monitor_server_alive);
+          agentDotEl.classList.toggle('bg-error', !data.monitor_server_alive);
+        }
+        if (agentTextEl) {
+          agentTextEl.textContent = data.monitor_server_alive ? 'חי' : 'לא פעיל';
+          agentTextEl.classList.toggle('text-tertiary', data.monitor_server_alive);
+          agentTextEl.classList.toggle('text-error', !data.monitor_server_alive);
+        }
+      }
+      if (syncEl) syncEl.textContent = `Sync: ${rtt}ms`;
+    } catch (err) {
+      if (syncEl) syncEl.textContent = 'Sync: --';
+    }
+  }
 
   function openAddDeviceModal() {
     document.getElementById('add-device-name').value = '';
@@ -735,6 +840,7 @@ tailwind.config = {
 
     manualDevices.push(data);
     mergeAndRenderDevices();
+    refreshOverviewStats();
     closeAddDeviceModal();
     showToast(`המכשיר "${data.name}" נוסף בהצלחה`, 'check_circle');
   }
@@ -758,6 +864,7 @@ tailwind.config = {
 
     manualDevices = manualDevices.filter(d => d.id !== id);
     mergeAndRenderDevices();
+    refreshOverviewStats();
     showToast('המכשיר נמחק בהצלחה', 'check_circle');
   }
 
@@ -781,8 +888,11 @@ tailwind.config = {
         devices.forEach(d => {
           const row = document.createElement('tr');
           row.className = 'device-row hover:bg-surface-container-low/40 transition-colors';
-          const label = d.manual ? escapeHtml(d.name || 'מכשיר שנוסף ידנית') : 'מכשיר ברשת';
-          const sublabel = d.manual ? 'נוסף ידנית' : 'זוהה ב-ARP Scan';
+          const originText = d.manual ? 'נוסף ידנית' : 'זוהה ב-ARP Scan';
+          const sublabel = d.vendor ? `${escapeHtml(d.vendor)} • ${originText}` : originText;
+          const label = d.manual
+            ? escapeHtml(d.name || 'מכשיר שנוסף ידנית')
+            : (d.hostname ? escapeHtml(d.hostname) : 'מכשיר ברשת (שם לא זוהה)');
           const macDisplay = d.mac ? d.mac : '—';
           const deleteBtn = d.manual
             ? `<button class="delete-btn inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-container-low hover:bg-error hover:text-white text-error text-[12px] font-medium transition-all" onclick="deleteManualDevice(${d.id})"><span class="material-symbols-outlined text-[14px]">delete</span><span>מחק</span></button>`

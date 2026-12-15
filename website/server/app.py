@@ -1,9 +1,12 @@
+import concurrent.futures
 import os
 import re
 import socket
 import sqlite3
 import subprocess
+import time
 
+import psutil
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, g, jsonify, redirect, request, send_from_directory, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -24,6 +27,87 @@ def is_valid_ip(ip):
     if not IP_PATTERN.match(ip):
         return False
     return all(0 <= int(part) <= 255 for part in ip.split("."))
+
+
+# ---------- Device identification (hostname + MAC vendor) ----------
+
+# A small, hand-picked set of OUI prefixes (the first 3 bytes of a MAC
+# address), not the full IEEE registry - enough to recognize the kinds of
+# devices and VMs likely to show up on a home/lab network. Unknown prefixes
+# simply get no vendor label, rather than a guess.
+OUI_VENDORS = {
+    "08:00:27": "Oracle VirtualBox (מכונה וירטואלית)",
+    "0A:00:27": "Oracle VirtualBox (מכונה וירטואלית)",
+    "00:50:56": "VMware (מכונה וירטואלית)",
+    "00:0C:29": "VMware (מכונה וירטואלית)",
+    "00:05:69": "VMware (מכונה וירטואלית)",
+    "B8:27:EB": "Raspberry Pi Foundation",
+    "DC:A6:32": "Raspberry Pi Foundation",
+    "E4:5F:01": "Raspberry Pi Foundation",
+    "D8:3A:DD": "Raspberry Pi Foundation",
+    "24:62:AB": "Espressif (ESP8266/ESP32)",
+    "30:AE:A4": "Espressif (ESP8266/ESP32)",
+    "AC:67:B2": "Espressif (ESP8266/ESP32)",
+    "3C:71:BF": "Apple",
+    "AC:BC:32": "Apple",
+    "F0:18:98": "Apple",
+    "00:1C:B3": "Apple",
+    "A4:C3:F0": "Intel",
+    "00:1B:21": "Intel",
+    "00:12:FB": "Samsung",
+    "5C:0A:5B": "Samsung",
+    "B8:CA:3A": "Dell",
+    "00:14:22": "Dell",
+    "3C:D9:2B": "HP",
+    "00:1F:29": "HP",
+    "50:C7:BF": "TP-Link",
+    "EC:08:6B": "TP-Link",
+    "A0:40:A0": "Netgear",
+    "00:09:5B": "Netgear",
+    "00:05:5D": "D-Link",
+    "1C:7E:E5": "D-Link",
+    "24:A4:3C": "Ubiquiti",
+    "7C:1E:52": "Microsoft",
+    "FC:65:DE": "Amazon",
+    "F4:9F:F3": "Huawei",
+    "34:CE:00": "Xiaomi",
+}
+
+
+def vendor_from_mac(mac):
+    if not mac:
+        return None
+    return OUI_VENDORS.get(mac.upper()[:8])
+
+
+def hostname_from_ip(ip, timeout=1.0):
+    """Reverse DNS / NetBIOS lookup, bounded to `timeout` seconds so one
+    unresponsive device can't stall a whole scan."""
+    def _lookup():
+        try:
+            return socket.gethostbyaddr(ip)[0]
+        except (socket.herror, socket.gaierror, OSError):
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+        future = executor.submit(_lookup)
+        try:
+            return future.result(timeout=timeout)
+        except concurrent.futures.TimeoutError:
+            return None
+
+
+def enrich_with_hostnames(devices):
+    """devices: list of dicts with an 'ip' key. Adds 'hostname' to each,
+    looking them all up in parallel so N devices don't cost N seconds."""
+    if not devices:
+        return devices
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(devices))) as executor:
+        hostnames = list(executor.map(lambda d: hostname_from_ip(d["ip"]), devices))
+    for device, hostname in zip(devices, hostnames):
+        device["hostname"] = hostname
+    return devices
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBSITE_DIR = os.path.normpath(os.path.join(BASE_DIR, ".."))
@@ -219,6 +303,9 @@ def scan_lan(subnet):
         answered, _ = srp(broadcast / arp_request, timeout=2, verbose=False)
         devices = [{"ip": received.psrc, "mac": received.hwsrc} for _, received in answered]
         devices.sort(key=lambda d: tuple(int(p) for p in d["ip"].split(".")))
+        for device in devices:
+            device["vendor"] = vendor_from_mac(device["mac"])
+        enrich_with_hostnames(devices)
         return devices, None
     except Exception as exc:
         return None, f"הסריקה נכשלה (נדרשות הרשאות מנהל ו-Npcap בוינדוס): {exc}"
@@ -278,6 +365,58 @@ def api_ping():
     return jsonify(ok=True, latency_ms=latency_ms)
 
 
+# ---------- Live system status (real bandwidth + monitoring-server check) ----------
+
+_last_net_io_bytes = None
+_last_net_io_time = None
+
+
+def measure_bandwidth_mbps():
+    """Real throughput of this machine's network interfaces, in MB/s, measured
+    as the delta in OS-reported byte counters since the previous call."""
+    global _last_net_io_bytes, _last_net_io_time
+
+    now = time.monotonic()
+    counters = psutil.net_io_counters()
+    total_bytes = counters.bytes_sent + counters.bytes_recv
+
+    previous_bytes, previous_time = _last_net_io_bytes, _last_net_io_time
+    _last_net_io_bytes, _last_net_io_time = total_bytes, now
+
+    if previous_bytes is None:
+        return 0.0
+
+    elapsed = now - previous_time
+    if elapsed <= 0:
+        return 0.0
+
+    delta_bytes = total_bytes - previous_bytes
+    mbps = (delta_bytes / elapsed) / (1024 * 1024)
+    return round(mbps, 3)
+
+
+def is_monitor_server_alive():
+    """True if monitoring/server.py's TCP listener (port 9000) is accepting
+    connections right now - a direct, real check, not a hardcoded status."""
+    try:
+        with socket.create_connection(("127.0.0.1", 9000), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+@app.route("/api/system-status", methods=["GET"])
+def api_system_status():
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    return jsonify(
+        ok=True,
+        bandwidth_mbps=measure_bandwidth_mbps(),
+        monitor_server_alive=is_monitor_server_alive(),
+    )
+
+
 # ---------- Manually added devices ----------
 
 @app.route("/api/devices", methods=["GET"])
@@ -289,7 +428,11 @@ def api_list_devices():
     rows = db.execute(
         "SELECT id, name, ip_address AS ip, mac_address AS mac FROM manual_devices ORDER BY created_at"
     ).fetchall()
-    return jsonify(devices=[dict(r) for r in rows])
+    devices = [dict(r) for r in rows]
+    for device in devices:
+        device["vendor"] = vendor_from_mac(device["mac"])
+    enrich_with_hostnames(devices)
+    return jsonify(devices=devices)
 
 
 @app.route("/api/devices", methods=["POST"])
@@ -315,7 +458,14 @@ def api_add_device():
         (name, ip, mac or None, session["user_id"]),
     )
     db.commit()
-    return jsonify(id=cur.lastrowid, name=name, ip=ip, mac=mac or None), 201
+    return jsonify(
+        id=cur.lastrowid,
+        name=name,
+        ip=ip,
+        mac=mac or None,
+        vendor=vendor_from_mac(mac),
+        hostname=hostname_from_ip(ip),
+    ), 201
 
 
 @app.route("/api/devices/<int:device_id>", methods=["DELETE"])
