@@ -426,7 +426,8 @@ def api_list_devices():
 
     db = get_db()
     rows = db.execute(
-        "SELECT id, name, ip_address AS ip, mac_address AS mac FROM manual_devices ORDER BY created_at"
+        "SELECT id, name, ip_address AS ip, mac_address AS mac FROM manual_devices WHERE added_by = ? ORDER BY created_at",
+        (session["user_id"],),
     ).fetchall()
     devices = [dict(r) for r in rows]
     for device in devices:
@@ -474,7 +475,10 @@ def api_delete_device(device_id):
         return jsonify(error="לא מחובר"), 401
 
     db = get_db()
-    existing = db.execute("SELECT id FROM manual_devices WHERE id = ?", (device_id,)).fetchone()
+    existing = db.execute(
+        "SELECT id FROM manual_devices WHERE id = ? AND added_by = ?",
+        (device_id, session["user_id"]),
+    ).fetchone()
     if not existing:
         return jsonify(error="המכשיר לא נמצא"), 404
 
