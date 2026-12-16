@@ -5,6 +5,7 @@ import socket
 import sqlite3
 import subprocess
 import time
+from datetime import timedelta
 
 import psutil
 from authlib.integrations.flask_client import OAuth
@@ -109,6 +110,63 @@ def enrich_with_hostnames(devices):
     return devices
 
 
+# ---------- Port scanning (security) ----------
+
+# A short list of commonly-exposed ports worth checking on a LAN device,
+# not a full 0-65535 sweep - keeps a scan fast and focused on services an
+# attacker would actually look for.
+COMMON_PORTS = {
+    21: "FTP",
+    22: "SSH",
+    23: "Telnet",
+    25: "SMTP",
+    53: "DNS",
+    80: "HTTP",
+    110: "POP3",
+    139: "NetBIOS",
+    143: "IMAP",
+    443: "HTTPS",
+    445: "SMB",
+    1433: "MSSQL",
+    3306: "MySQL",
+    3389: "RDP",
+    5900: "VNC",
+    8080: "HTTP-Alt",
+}
+
+# Ports that are especially risky to find open on a LAN device: legacy
+# unencrypted protocols, remote-access services, and raw database ports.
+RISKY_PORTS = {21, 23, 139, 445, 1433, 3306, 3389, 5900}
+
+
+def _check_port(ip, port, timeout=0.4):
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        is_open = sock.connect_ex((ip, port)) == 0
+    except OSError:
+        is_open = False
+    finally:
+        sock.close()
+    return is_open
+
+
+def scan_ports(ip, ports=None):
+    """Real TCP connect scan against a fixed port list, parallelized so
+    checking ~16 ports doesn't cost 16x the per-port timeout."""
+    ports = ports or list(COMMON_PORTS.keys())
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(16, len(ports))) as executor:
+        results = list(executor.map(lambda p: _check_port(ip, p), ports))
+
+    open_ports = [
+        {"port": port, "service": COMMON_PORTS.get(port, "לא ידוע"), "risky": port in RISKY_PORTS}
+        for port, is_open in zip(ports, results)
+        if is_open
+    ]
+    open_ports.sort(key=lambda p: p["port"])
+    return open_ports
+
+
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 WEBSITE_DIR = os.path.normpath(os.path.join(BASE_DIR, ".."))
 PROJECT_ROOT = os.path.normpath(os.path.join(WEBSITE_DIR, ".."))
@@ -117,6 +175,7 @@ DB_PATH = os.path.join(PROJECT_ROOT, "database", "netmonitor.db")
 
 app = Flask(__name__)
 app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY", "dev-secret-change-me")
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=30)
 
 oauth = OAuth(app)
 
@@ -190,8 +249,28 @@ def ensure_manual_devices_table():
     db.close()
 
 
+def ensure_seen_devices_table():
+    db = sqlite3.connect(DB_PATH)
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS seen_devices (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id     INTEGER NOT NULL REFERENCES users(id),
+            mac_address TEXT NOT NULL,
+            ip_address  TEXT NOT NULL,
+            first_seen  TEXT NOT NULL DEFAULT (datetime('now')),
+            last_seen   TEXT NOT NULL DEFAULT (datetime('now')),
+            UNIQUE(user_id, mac_address)
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+
 seed_demo_admin()
 ensure_manual_devices_table()
+ensure_seen_devices_table()
 
 
 # ---------- Pages ----------
@@ -311,6 +390,36 @@ def scan_lan(subnet):
         return None, f"הסריקה נכשלה (נדרשות הרשאות מנהל ו-Npcap בוינדוס): {exc}"
 
 
+def mark_new_devices(user_id, devices):
+    """Flags each device as is_new (its MAC was never seen before by this
+    user) and records/updates its last-seen timestamp in seen_devices -
+    the basis for new-device-on-the-network detection."""
+    db = get_db()
+    for device in devices:
+        mac = device.get("mac")
+        if not mac:
+            device["is_new"] = False
+            continue
+        existing = db.execute(
+            "SELECT id FROM seen_devices WHERE user_id = ? AND mac_address = ?",
+            (user_id, mac),
+        ).fetchone()
+        if existing:
+            device["is_new"] = False
+            db.execute(
+                "UPDATE seen_devices SET last_seen = datetime('now'), ip_address = ? WHERE id = ?",
+                (device["ip"], existing["id"]),
+            )
+        else:
+            device["is_new"] = True
+            db.execute(
+                "INSERT INTO seen_devices (user_id, mac_address, ip_address) VALUES (?, ?, ?)",
+                (user_id, mac, device["ip"]),
+            )
+    db.commit()
+    return devices
+
+
 @app.route("/api/scan", methods=["POST"])
 def api_scan():
     if not session.get("user_id"):
@@ -321,7 +430,17 @@ def api_scan():
     if scan_error:
         return jsonify(ok=False, error=scan_error, subnet=subnet), 503
 
-    return jsonify(ok=True, subnet=subnet, local_ip=local_ip, count=len(devices), devices=devices)
+    mark_new_devices(session["user_id"], devices)
+    new_count = sum(1 for d in devices if d.get("is_new"))
+
+    return jsonify(
+        ok=True,
+        subnet=subnet,
+        local_ip=local_ip,
+        count=len(devices),
+        new_count=new_count,
+        devices=devices,
+    )
 
 
 # ---------- Ping (real ICMP round-trip time) ----------
@@ -363,6 +482,20 @@ def api_ping():
         return jsonify(ok=False, error=ping_error)
 
     return jsonify(ok=True, latency_ms=latency_ms)
+
+
+@app.route("/api/port-scan", methods=["POST"])
+def api_port_scan():
+    if not session.get("user_id"):
+        return jsonify(error="לא מחובר"), 401
+
+    data = request.get_json(silent=True) or {}
+    ip = (data.get("ip") or "").strip()
+    if not is_valid_ip(ip):
+        return jsonify(error="כתובת IP לא תקינה"), 400
+
+    open_ports = scan_ports(ip)
+    return jsonify(ok=True, ip=ip, open_ports=open_ports)
 
 
 # ---------- Live system status (real bandwidth + monitoring-server check) ----------
@@ -544,12 +677,14 @@ def api_login():
     data = request.get_json(silent=True) or {}
     identifier = (data.get("username") or "").strip().lower()
     password = data.get("password") or ""
+    remember = bool(data.get("remember"))
 
     db = get_db()
     user = db.execute("SELECT * FROM users WHERE email = ?", (identifier,)).fetchone()
     if not user or not user["password_hash"] or not check_password_hash(user["password_hash"], password):
         return jsonify(error="שם משתמש או סיסמה שגויים"), 401
 
+    session.permanent = remember
     session["user_id"] = user["id"]
     user_dict = dict(user)
     user_dict.pop("password_hash", None)

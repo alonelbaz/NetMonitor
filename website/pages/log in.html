@@ -352,6 +352,7 @@
       const alertText = document.getElementById('login-alert-text');
       const username = document.getElementById('username').value.trim();
       const password = document.getElementById('password').value;
+      const remember = document.getElementById('rememberMe').checked;
 
       // Show loading state
       submitBtn.disabled = true;
@@ -364,7 +365,7 @@
         const res = await fetch('/api/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
+          body: JSON.stringify({ username, password, remember })
         });
         const data = await res.json();
 
