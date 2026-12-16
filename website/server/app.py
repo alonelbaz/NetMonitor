@@ -268,9 +268,55 @@ def ensure_seen_devices_table():
     db.close()
 
 
+def ensure_login_attempts_table():
+    db = sqlite3.connect(DB_PATH)
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS login_attempts (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            identifier   TEXT NOT NULL,
+            ip_address   TEXT,
+            success      INTEGER NOT NULL,
+            attempted_at TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+
 seed_demo_admin()
 ensure_manual_devices_table()
 ensure_seen_devices_table()
+ensure_login_attempts_table()
+
+
+# ---------- Brute-force protection ----------
+
+MAX_FAILED_LOGIN_ATTEMPTS = 5
+LOGIN_LOCKOUT_WINDOW_MINUTES = 10
+
+
+def count_recent_failed_logins(identifier):
+    db = get_db()
+    row = db.execute(
+        """
+        SELECT COUNT(*) AS c FROM login_attempts
+        WHERE identifier = ? AND success = 0
+          AND attempted_at >= datetime('now', ?)
+        """,
+        (identifier, f"-{LOGIN_LOCKOUT_WINDOW_MINUTES} minutes"),
+    ).fetchone()
+    return row["c"]
+
+
+def record_login_attempt(identifier, ip_address, success):
+    db = get_db()
+    db.execute(
+        "INSERT INTO login_attempts (identifier, ip_address, success) VALUES (?, ?, ?)",
+        (identifier, ip_address, 1 if success else 0),
+    )
+    db.commit()
 
 
 # ---------- Pages ----------
@@ -678,12 +724,20 @@ def api_login():
     identifier = (data.get("username") or "").strip().lower()
     password = data.get("password") or ""
     remember = bool(data.get("remember"))
+    client_ip = request.remote_addr
+
+    if count_recent_failed_logins(identifier) >= MAX_FAILED_LOGIN_ATTEMPTS:
+        return jsonify(
+            error=f"יותר מדי ניסיונות התחברות כושלים. נסה שוב בעוד כמה דקות"
+        ), 429
 
     db = get_db()
     user = db.execute("SELECT * FROM users WHERE email = ?", (identifier,)).fetchone()
     if not user or not user["password_hash"] or not check_password_hash(user["password_hash"], password):
+        record_login_attempt(identifier, client_ip, False)
         return jsonify(error="שם משתמש או סיסמה שגויים"), 401
 
+    record_login_attempt(identifier, client_ip, True)
     session.permanent = remember
     session["user_id"] = user["id"]
     user_dict = dict(user)
@@ -712,6 +766,24 @@ def api_me():
     user_dict = dict(user)
     user_dict.pop("password_hash", None)
     return jsonify(user=user_dict)
+
+
+@app.route("/api/login-log")
+def api_login_log():
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify(error="לא מחובר"), 401
+
+    db = get_db()
+    user = db.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not user or user["role"] != "admin":
+        return jsonify(error="גישה נדחתה"), 403
+
+    rows = db.execute(
+        "SELECT identifier, ip_address, success, attempted_at FROM login_attempts "
+        "ORDER BY attempted_at DESC LIMIT 50"
+    ).fetchall()
+    return jsonify(attempts=[dict(r) for r in rows])
 
 
 if __name__ == "__main__":
