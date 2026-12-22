@@ -17,6 +17,7 @@
   .spinning { animation: spin-fast 0.7s linear infinite; }
 </style>
 <script src="https://cdn.tailwindcss.com?plugins=forms,container-queries"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 <script id="tailwind-config">
 tailwind.config = {
   darkMode: "class",
@@ -336,6 +337,27 @@ tailwind.config = {
 </div>
 <span class="text-2xl font-bold text-tertiary tracking-tight" id="alerts-count">--</span>
 </div>
+</div>
+<!-- Historical Performance Charts -->
+<div class="flex flex-col gap-4 mt-4">
+<div class="flex items-center gap-2.5">
+<div class="w-8 h-8 rounded-lg bg-surface-container-low flex items-center justify-center text-primary"><span class="material-symbols-outlined text-[18px]">show_chart</span></div>
+<div>
+<h2 class="font-headline-sm text-base text-on-surface font-bold">היסטוריית ביצועים</h2>
+<p class="text-xs text-on-surface-variant">זמן תגובה ותעבורה אמיתיים שנאספים לאורך זמן מהשימוש בדשבורד</p>
+</div>
+</div>
+<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+<div class="bg-surface-container-lowest rounded-xl border border-surface-container-high/60 shadow-xs p-4">
+<p class="text-[12px] font-semibold text-on-surface-variant mb-2">זמן תגובה ממוצע (ms) לאורך זמן</p>
+<canvas id="chart-latency-history" height="140"></canvas>
+</div>
+<div class="bg-surface-container-lowest rounded-xl border border-surface-container-high/60 shadow-xs p-4">
+<p class="text-[12px] font-semibold text-on-surface-variant mb-2">תעבורת רשת (MB/s) לאורך זמן</p>
+<canvas id="chart-bandwidth-history" height="140"></canvas>
+</div>
+</div>
+<p class="text-[11px] text-outline" id="history-empty-note">עדיין אין מספיק נקודות היסטוריה להצגה - כל רענון של הדשבורד מוסיף נקודה חדשה.</p>
 </div>
 </div>
 <!-- VIEW 2: DEVICES ON NETWORK -->
@@ -728,6 +750,8 @@ tailwind.config = {
     const ips = knownDeviceIps();
     const latencies = [];
     let failures = 0;
+    let avgLatencyValue = null;
+    let bandwidthValue = null;
 
     for (const ip of ips) {
       try {
@@ -755,6 +779,7 @@ tailwind.config = {
       if (latencySubEl) latencySubEl.textContent = 'כל המכשירים הידועים לא הגיבו';
     } else {
       const avg = latencies.reduce((a, b) => a + b, 0) / latencies.length;
+      avgLatencyValue = avg;
       if (avgLatencyEl) avgLatencyEl.textContent = avg.toFixed(1);
       if (latencySubEl) latencySubEl.textContent = `ממוצע אמיתי מתוך ${latencies.length}/${ips.length} מכשירים שהגיבו`;
     }
@@ -779,6 +804,7 @@ tailwind.config = {
       const rtt = Math.round(performance.now() - t0);
 
       if (res.ok && data.ok) {
+        bandwidthValue = data.bandwidth_mbps;
         if (bandwidthEl) bandwidthEl.textContent = data.bandwidth_mbps.toFixed(2);
         if (bandwidthSubEl) {
           bandwidthSubEl.textContent = data.bandwidth_mbps > 0
@@ -798,6 +824,101 @@ tailwind.config = {
       if (syncEl) syncEl.textContent = `Sync: ${rtt}ms`;
     } catch (err) {
       if (syncEl) syncEl.textContent = 'Sync: --';
+    }
+
+    recordMetricSnapshot(avgLatencyValue, bandwidthValue, ips.length);
+  }
+
+  async function recordMetricSnapshot(avgLatencyMs, bandwidthMbps, deviceCount) {
+    try {
+      await fetch('/api/metrics-history', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          avg_latency_ms: avgLatencyMs,
+          bandwidth_mbps: bandwidthMbps,
+          device_count: deviceCount,
+        }),
+      });
+    } catch (err) {
+      // היסטוריה היא תוספת - כשל ברישום נקודה בודדת לא אמור לשבור את שאר הדשבורד
+    }
+    loadMetricsHistoryCharts();
+  }
+
+  let latencyHistoryChart = null;
+  let bandwidthHistoryChart = null;
+
+  async function loadMetricsHistoryCharts() {
+    const emptyNote = document.getElementById('history-empty-note');
+    let points = [];
+    try {
+      const res = await fetch('/api/metrics-history');
+      const data = await res.json();
+      if (res.ok && Array.isArray(data.points)) points = data.points;
+    } catch (err) {
+      return;
+    }
+
+    if (emptyNote) {
+      emptyNote.classList.toggle('hidden', points.length >= 2);
+    }
+    if (points.length < 2 || typeof Chart === 'undefined') return;
+
+    const labels = points.map(p => {
+      const d = new Date(p.recorded_at.replace(' ', 'T') + 'Z');
+      return d.toLocaleTimeString('he-IL', { hour: '2-digit', minute: '2-digit' });
+    });
+    const latencyData = points.map(p => p.avg_latency_ms);
+    const bandwidthData = points.map(p => p.bandwidth_mbps);
+
+    const latencyCanvas = document.getElementById('chart-latency-history');
+    const bandwidthCanvas = document.getElementById('chart-bandwidth-history');
+
+    if (latencyCanvas) {
+      if (latencyHistoryChart) latencyHistoryChart.destroy();
+      latencyHistoryChart = new Chart(latencyCanvas, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: 'ms',
+            data: latencyData,
+            borderColor: '#6366f1',
+            backgroundColor: 'rgba(99,102,241,0.1)',
+            tension: 0.3,
+            spanGaps: true,
+          }],
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } },
+        },
+      });
+    }
+
+    if (bandwidthCanvas) {
+      if (bandwidthHistoryChart) bandwidthHistoryChart.destroy();
+      bandwidthHistoryChart = new Chart(bandwidthCanvas, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [{
+            label: 'MB/s',
+            data: bandwidthData,
+            borderColor: '#10b981',
+            backgroundColor: 'rgba(16,185,129,0.1)',
+            tension: 0.3,
+            spanGaps: true,
+          }],
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { display: false } },
+          scales: { y: { beginAtZero: true } },
+        },
+      });
     }
   }
 

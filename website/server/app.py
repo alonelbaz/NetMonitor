@@ -285,10 +285,29 @@ def ensure_login_attempts_table():
     db.close()
 
 
+def ensure_metric_history_table():
+    db = sqlite3.connect(DB_PATH)
+    db.execute(
+        """
+        CREATE TABLE IF NOT EXISTS metric_history (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id        INTEGER NOT NULL REFERENCES users(id),
+            avg_latency_ms REAL,
+            bandwidth_mbps REAL,
+            device_count   INTEGER NOT NULL,
+            recorded_at    TEXT NOT NULL DEFAULT (datetime('now'))
+        )
+        """
+    )
+    db.commit()
+    db.close()
+
+
 seed_demo_admin()
 ensure_manual_devices_table()
 ensure_seen_devices_table()
 ensure_login_attempts_table()
+ensure_metric_history_table()
 
 
 # ---------- Brute-force protection ----------
@@ -594,6 +613,49 @@ def api_system_status():
         bandwidth_mbps=measure_bandwidth_mbps(),
         monitor_server_alive=is_monitor_server_alive(),
     )
+
+
+# ---------- Historical metrics (for the Overview charts) ----------
+
+@app.route("/api/metrics-history", methods=["POST"])
+def api_record_metric():
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify(error="לא מחובר"), 401
+
+    data = request.get_json(silent=True) or {}
+    avg_latency_ms = data.get("avg_latency_ms")
+    bandwidth_mbps = data.get("bandwidth_mbps")
+    device_count = data.get("device_count")
+
+    if not isinstance(device_count, int) or device_count < 0:
+        return jsonify(error="device_count לא תקין"), 400
+
+    db = get_db()
+    db.execute(
+        "INSERT INTO metric_history (user_id, avg_latency_ms, bandwidth_mbps, device_count) "
+        "VALUES (?, ?, ?, ?)",
+        (user_id, avg_latency_ms, bandwidth_mbps, device_count),
+    )
+    db.commit()
+    return jsonify(ok=True)
+
+
+@app.route("/api/metrics-history", methods=["GET"])
+def api_get_metric_history():
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify(error="לא מחובר"), 401
+
+    db = get_db()
+    rows = db.execute(
+        "SELECT avg_latency_ms, bandwidth_mbps, device_count, recorded_at FROM metric_history "
+        "WHERE user_id = ? ORDER BY recorded_at DESC LIMIT 30",
+        (user_id,),
+    ).fetchall()
+    points = [dict(r) for r in rows]
+    points.reverse()
+    return jsonify(points=points)
 
 
 # ---------- Manually added devices ----------
